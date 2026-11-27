@@ -4,8 +4,12 @@
 """
 
 import base64
+import sys
 
 import agastya_shield as shield
+
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # Windows consoles
 
 
 def section(title):

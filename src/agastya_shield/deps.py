@@ -106,7 +106,7 @@ def check_package(name: str) -> List[dict]:
 
 def check_requirements(source: Union[str, Path]) -> List[dict]:
     """Check a requirements.txt path, or its text, for suspicious names."""
-    text = Path(source).read_text() if Path(str(source)).exists() else str(source)
+    text = Path(source).read_text(encoding="utf-8") if Path(str(source)).exists() else str(source)
     out = []
     for name in parse_requirements(text):
         out += check_package(name)

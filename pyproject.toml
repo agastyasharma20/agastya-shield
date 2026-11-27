@@ -9,7 +9,7 @@ description = "Security layer for LLM apps: redact PII and secrets (Aadhaar, PAN
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
-requires-python = ">=3.9"
+requires-python = ">=3.10"
 authors = [{ name = "Agastya Sharma" }]
 keywords = [
     "llm", "llm-security", "prompt-injection", "pii", "redaction", "data-privacy",

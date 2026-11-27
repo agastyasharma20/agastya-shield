@@ -70,18 +70,19 @@ def cmd_scan(args) -> int:
 def cmd_redact(args) -> int:
     vault = Vault()
     if args.vault and Path(args.vault).exists():
-        vault = Vault.from_dict(json.loads(Path(args.vault).read_text()))
+        vault = Vault.from_dict(json.loads(Path(args.vault).read_text(encoding="utf-8")))
     text, vault = redact(_read(args), mode=args.mode, vault=vault)
     print(text, end="" if text.endswith("\n") else "\n")
     if args.vault and args.mode == "placeholder":
-        Path(args.vault).write_text(json.dumps(vault.to_dict(), indent=2, ensure_ascii=False))
+        Path(args.vault).write_text(json.dumps(vault.to_dict(), indent=2, ensure_ascii=False),
+                                    encoding="utf-8")
         print(f"(vault with {len(vault)} entries saved to {args.vault} - keep it private)",
               file=sys.stderr)
     return 0
 
 
 def cmd_restore(args) -> int:
-    vault = Vault.from_dict(json.loads(Path(args.vault).read_text()))
+    vault = Vault.from_dict(json.loads(Path(args.vault).read_text(encoding="utf-8")))
     print(restore(_read(args), vault))
     return 0
 
@@ -95,7 +96,7 @@ def cmd_sanitize(args) -> int:
 
 
 def cmd_output(args) -> int:
-    sp = Path(args.system_prompt).read_text() if args.system_prompt else None
+    sp = Path(args.system_prompt).read_text(encoding="utf-8") if args.system_prompt else None
     findings = scan_output(_read(args), system_prompt=sp, canary=args.canary)
     if args.json:
         print(json.dumps([f.to_dict() for f in findings], indent=2))
@@ -175,7 +176,17 @@ def build_parser() -> argparse.ArgumentParser:
     return p
 
 
+def _utf8_console() -> None:
+    """Windows consoles default to cp1252, which can't print Hindi or emoji."""
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")
+        except (AttributeError, ValueError):
+            pass
+
+
 def main(argv: Optional[List[str]] = None) -> int:
+    _utf8_console()
     args = build_parser().parse_args(argv)
     try:
         return args.func(args)
