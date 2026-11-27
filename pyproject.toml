@@ -1,0 +1,48 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "agastya-shield"
+dynamic = ["version"]
+description = "Security layer for LLM apps: redact PII and secrets (Aadhaar, PAN, UPI, cards, API keys), detect prompt injection (incl. Hindi and invisible-Unicode attacks), and scan model output. Zero dependencies."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.9"
+authors = [{ name = "Agastya Sharma" }]
+keywords = [
+    "llm", "llm-security", "prompt-injection", "pii", "redaction", "data-privacy",
+    "guardrails", "ai-safety", "rag", "aadhaar", "dpdp", "gdpr", "jailbreak", "cybersecurity",
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Topic :: Security",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+    "Typing :: Typed",
+]
+dependencies = []
+
+[project.optional-dependencies]
+dev = ["pytest>=7"]
+
+[project.scripts]
+agastya-shield = "agastya_shield.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/agastyasharma20/agastya-shield"
+Issues = "https://github.com/agastyasharma20/agastya-shield/issues"
+Author = "https://www.linkedin.com/in/agastya20"
+
+[tool.hatch.version]
+path = "src/agastya_shield/__init__.py"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/agastya_shield"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
