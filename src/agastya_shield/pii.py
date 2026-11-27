@@ -64,6 +64,14 @@ add_detector("GSTIN", "financial", r"\b\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z]\
 add_detector("PAN", "financial", r"\b[A-Z]{3}[ABCFGHLJPTK][A-Z]\d{4}[A-Z]\b", priority=65)
 add_detector("IFSC", "financial", r"\b[A-Z]{4}0[A-Z0-9]{6}\b", priority=60)
 add_detector("IN_PASSPORT", "pii", r"\b[A-PR-WY][1-9]\d{6}\b", priority=40, default=False)
+add_detector("VOTER_ID", "pii", r"\b[A-Z]{3}\d{7}\b", priority=52)
+add_detector("IN_DRIVING_LICENCE", "pii",
+             r"\b[A-Z]{2}[ -]?\d{2}[ -]?(?:19|20)\d{2}[ -]?\d{7}\b",
+             validate=lambda s: s[:2] in v.IN_STATE_CODES, priority=62)
+add_detector("ABHA_NUMBER", "pii", r"\b\d{2}-\d{4}-\d{4}-\d{4}\b", priority=63)
+add_detector("ABHA_ADDRESS", "pii", r"\b[A-Za-z0-9._]{3,32}@abdm\b", priority=61)
+add_detector("IN_VEHICLE_REG", "pii", r"\b[A-Z]{2}[ -]?\d{1,2}[ -]?[A-Z]{1,3}[ -]?\d{4}\b",
+             validate=lambda s: s[:2] in v.IN_STATE_CODES, priority=45, default=False)
 add_detector("IN_PHONE", "pii", r"(?<![\w+])(?:\+91[\-\s]?|91[\-\s]|0)?[6-9]\d{4}[\-\s]?\d{5}(?!\d)",
              priority=55)
 
@@ -82,6 +90,12 @@ add_detector("IBAN", "financial", r"\b[A-Z]{2}\d{2}(?: ?[A-Z0-9]{4}){2,7}(?: ?[A
              validate=v.iban_valid, priority=66)
 add_detector("IP_ADDRESS", "network", r"\b(?:\d{1,3}\.){3}\d{1,3}\b", validate=v.ipv4_valid,
              priority=30)
+add_detector("IPV6_ADDRESS", "network", r"(?<![\w:])(?:[0-9A-Fa-f]{0,4}:){2,7}[0-9A-Fa-f]{1,4}(?![\w:])",
+             validate=v.ipv6_valid, priority=30, default=False)
+add_detector("UK_NINO", "pii",
+             r"\b(?!BG|GB|NK|KN|TN|NT|ZZ)[A-CEGHJ-PR-TW-Z][A-CEGHJ-NPR-TW-Z] ?\d{2} ?\d{2} ?\d{2} ?[A-D]\b",
+             priority=50)
+add_detector("US_SSN", "pii", r"\b(?!000|666|9\d\d)\d{3}-(?!00)\d{2}-(?!0000)\d{4}\b", priority=50)
 
 # Off by default (noisy): long random-looking strings, e.g. unknown API keys.
 add_detector("HIGH_ENTROPY_SECRET", "secret", r"\b[A-Za-z0-9_\-+/]{32,}\b",

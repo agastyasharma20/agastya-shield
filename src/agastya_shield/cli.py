@@ -7,6 +7,7 @@
     agastya-shield sanitize page.html
     agastya-shield output reply.txt           scan an LLM response
     agastya-shield deps requirements.txt      typosquat / hallucinated packages
+    agastya-shield benchmark                  accuracy on the held-out test set
     agastya-shield detectors                  list all detectors
 
 Every command reads from a file, from --text, or from stdin ("-").
@@ -22,6 +23,7 @@ from pathlib import Path
 from typing import List, Optional
 
 from . import __version__
+from .benchmark import benchmark
 from .deps import check_requirements
 from .guard import scan
 from .injection import sanitize
@@ -120,6 +122,28 @@ def cmd_deps(args) -> int:
     return 1 if problems else 0
 
 
+def cmd_benchmark(args) -> int:
+    r = benchmark(args.dataset, threshold=args.threshold)
+    if args.json:
+        print(json.dumps(r, indent=2, ensure_ascii=False))
+        return 0
+    print(_c(BOLD, f"agastya-shield benchmark - {r['dataset']} ({r['samples']} samples, "
+                   f"threshold {r['threshold']})"))
+    print(f"Precision {r['precision']:.1%}   Recall {r['recall']:.1%}   F1 {r['f1']:.3f}   "
+          f"Accuracy {r['accuracy']:.1%}   {r['ms_per_sample']} ms/sample")
+    for cat, score in r["by_category"].items():
+        print(f"  {cat:<28} {score}")
+    if r["missed_attacks"]:
+        print(_c(YELLOW, f"Missed attacks ({len(r['missed_attacks'])}):"))
+        for m in r["missed_attacks"]:
+            print(f"  - {m[:100]}")
+    if r["false_alarms"]:
+        print(_c(RED, f"False alarms ({len(r['false_alarms'])}):"))
+        for m in r["false_alarms"]:
+            print(f"  - {m[:100]}")
+    return 0
+
+
 def cmd_detectors(args) -> int:
     for d in list_detectors():
         state = "on " if d["default"] else "off"
@@ -146,7 +170,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     s = sub.add_parser("redact", help="hide sensitive data")
     add_input(s)
-    s.add_argument("--mode", choices=["placeholder", "mask", "hash", "remove"], default="placeholder")
+    s.add_argument("--mode", choices=["placeholder", "fake", "mask", "hash", "remove"], default="placeholder")
     s.add_argument("--vault", help="JSON file to save placeholders to (for restore)")
     s.set_defaults(func=cmd_redact)
 
@@ -170,6 +194,13 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("file", help="requirements file")
     s.add_argument("--json", action="store_true")
     s.set_defaults(func=cmd_deps)
+
+    s = sub.add_parser("benchmark", help="measure injection detection accuracy")
+    s.add_argument("dataset", nargs="?", default=None,
+                   help="'heldout' (default), 'tuning', or a .jsonl file")
+    s.add_argument("--threshold", type=float, default=0.5)
+    s.add_argument("--json", action="store_true")
+    s.set_defaults(func=cmd_benchmark)
 
     s = sub.add_parser("detectors", help="list sensitive-data detectors")
     s.set_defaults(func=cmd_detectors)

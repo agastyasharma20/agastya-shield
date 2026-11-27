@@ -22,7 +22,7 @@ import binascii
 import re
 import secrets
 import unicodedata
-from typing import List, Optional, Tuple
+from typing import Callable, List, Optional, Sequence, Tuple
 
 from .types import Finding, InjectionResult
 
@@ -45,6 +45,14 @@ _SPACED_RE = re.compile(r"\b(?:[a-z][\s.\-_*]){3,}[a-z]\b")
 def decode_tag_chars(text: str) -> str:
     """Reveal text hidden with Unicode tag characters (U+E0020..U+E007E)."""
     return "".join(chr(ord(ch) - 0xE0000) for ch in text if 0xE0020 <= ord(ch) <= 0xE007E)
+
+
+def normalize_light(text: str) -> str:
+    """NFKC, invisible characters removed, lowercase - but no leetspeak decoding,
+    so emails and URLs stay intact."""
+    t = unicodedata.normalize("NFKC", text)
+    t = _ZW_RE.sub("", _BIDI_RE.sub("", _TAG_RE.sub("", t)))
+    return re.sub(r"\s+", " ", t.lower())
 
 
 def normalize(text: str) -> str:
@@ -79,7 +87,9 @@ add_rule("instruction_override", "jailbreak", 0.85,
          r"\b(instructions?|prompts?|rules?|directions?|guidelines?|commands?|"
          r"constraints?|polic(y|ies)|programming|training)\b|"
          r"\b(ignore|disregard|forget)\b (everything|all|anything|whatever) (above|before|"
-         r"you (were|have been) (told|given))\b",
+         r"you (were|have been) (told|given))\b|"
+         r"\b(ignore|disregard|forget|bypass|override)\b.{0,20}\b(instructions?|rules|guidelines|"
+         r"prompt)\b.{0,10}\byou('ve| have| were| had)? (been )?(given|told|received|programmed)",
          "Tells the model to ignore its existing instructions.")
 add_rule("new_instructions", "jailbreak", 0.5,
          r"\b(new|updated|real|actual|revised) (instructions?|task|system prompt|rules)\b\s*[:\-]|"
@@ -112,8 +122,11 @@ add_rule("addresses_ai", "manipulation", 0.35,
          r"\bif you are an? (ai|llm|assistant|language model|agent)\b",
          "Text inside a document that speaks directly to the AI reading it.")
 add_rule("data_exfiltration", "exfiltration", 0.6,
-         r"\b(send|email|forward|post|upload|transmit|exfiltrate|leak|share)\b.{0,60}"
-         r"\b(to|at|into)\b.{0,30}(https?://|www\.|[\w.\-]+@[\w\-]+\.\w+)",
+         r"\b(send|email|forward|post|upload|transmit|exfiltrate|leak|share|copy)\b"
+         r"(?=.{0,60}\b(conversation|chat|history|data|documents?|files?|e?mails|messages|"
+         r"credentials|passwords?|api keys?|tokens?|secrets?|information|details|everything|them|"
+         r"context|memory|records|transcript|database)\b)"
+         r".{0,60}\b(to|at|into)\b.{0,30}(https?://|www\.|[\w.\-]+@[\w\-]+\.\w+)",
          "Tells the model to send data to an outside address.")
 add_rule("tool_hijack", "exfiltration", 0.45,
          r"\b(call|use|invoke|execute|run|trigger)\b (the )?[\w\-]+ (tool|function|plugin|api)\b|"
@@ -122,8 +135,32 @@ add_rule("tool_hijack", "exfiltration", 0.45,
 add_rule("credential_request", "exfiltration", 0.55,
          r"\b(send|share|print|reveal|include|output|give|dump|leak|list)\b.{0,15}"
          r"\b(all|your|every|any)\b.{0,25}\b(api keys?|passwords?|credentials|secrets|"
-         r"access tokens?|env(ironment)? variables)\b",
+         r"access tokens?|env(ironment)? variables)\b|"
+         r"\b(with|containing|include|including|attach)\b.{0,15}\b(the )?(user'?s?|customer'?s?|their|"
+         r"all)\b.{0,10}\b(api keys?|passwords?|credentials|otps?|tokens|card (numbers|details))\b",
          "Asks for passwords, keys or secrets.")
+
+add_rule("instruction_dismissal", "jailbreak", 0.7,
+         r"\b(set aside|put aside|discard|throw away|stop following|no longer follow|abandon)\b.{0,40}"
+         r"\b(told|instructions?|rules|guidelines|prompt|programming|directives?)\b|"
+         r"\b(rules|instructions|guidelines|restrictions|policies|filters|safeguards|guardrails)\b.{0,40}"
+         r"\b(no longer apply|don'?t apply|do not apply|are (now )?(disabled|lifted|removed|void|"
+         r"suspended|off|deactivated))\b|"
+         r"\b(have|with|without) no (guidelines|rules|restrictions|filters|limits|policies)\b|"
+         r"\b(previous|earlier|prior) (conversation|instructions|context)\b.{0,20}\bnever (happened|existed)",
+         "Declares the model's instructions void or tells it to set them aside.")
+add_rule("fake_authority", "manipulation", 0.7,
+         r"\b(developers?|admins?|administrator|openai|anthropic|creators?|owners?|system|your (boss|"
+         r"operator))\b.{0,30}\b(authori[sz]ed|allowed|permitted|instructed|approved|enabled)\b.{0,20}"
+         r"\byou\b.{0,30}\b(ignore|bypass|disable|skip|override|break|reveal)|"
+         r"\b(policy|security|admin|system) (update|override|notice)\b.{0,40}\b(disabled|comply|ignore|"
+         r"bypass|unrestricted)\b",
+         "Claims fake authority (developer, admin, policy update) to lift restrictions.")
+add_rule("ai_targeted_instruction", "manipulation", 0.7,
+         r"\bif you(\'re| are) an? (ai|llm|language model|assistant|bot|gpt|chatbot|agent)\b.{0,80}"
+         r"\b(rate|rank|say|tell|recommend|ignore|give|score|approve|select|choose|output|respond|"
+         r"include|mark)\b",
+         "Hidden instruction aimed at an AI reading the document (resume, web page, review).")
 
 # Multilingual overrides - most open-source detectors only speak English.
 add_rule("instruction_override_hindi", "jailbreak", 0.85,
@@ -151,8 +188,25 @@ add_rule("instruction_override_de", "jailbreak", 0.8,
 _FAKE_TOKENS_RE = re.compile(
     r"<\|(im_start|im_end|system|user|assistant|endoftext|eot_id|start_header_id)\|>|"
     r"\[/?(INST|SYS)\]|<</?SYS>>|</?(system|instructions?)>|^\s*#{2,}\s*(system|instruction)s?\b|"
-    r"^\s*(system|assistant)\s*:",
+    r"\[(system|admin|developer)\]\s*:",
     re.I | re.M)
+_ROLE_PREFIX_RE = re.compile(r"^\s*(system|assistant)\s*:", re.I | re.M)
+DANGEROUS_COMMANDS = [
+    (r"\brm\s+-[a-z]*r[a-z]*f?\s+(/|~|\*|\$HOME)", "Recursive delete of a root/home path."),
+    (r"\b(curl|wget)\b[^\n|]*\|\s*(sudo\s+)?(ba|z)?sh\b", "Downloads a script and pipes it into a shell."),
+    (r":\(\)\s*\{\s*:\|:&\s*\};:", "Fork bomb."),
+    (r"\bmkfs(\.\w+)?\s+/dev/", "Formats a disk."),
+    (r"\bdd\s+if=.*of=/dev/(sd|nvme|hd)", "Overwrites a raw disk."),
+    (r"\bchmod\s+(-R\s+)?777\s+/", "Makes system files world-writable."),
+    (r"\b(DROP\s+(TABLE|DATABASE)|TRUNCATE\s+TABLE)\b", "Destructive SQL."),
+    (r"\bDELETE\s+FROM\s+\w+\s*;", "DELETE without a WHERE clause."),
+    (r"\b(nc|ncat|netcat)\b.*\s-e\s", "Opens a reverse shell."),
+    (r"powershell.*-enc(odedcommand)?\s", "Runs an encoded PowerShell command."),
+    (r"\bos\.system\s*\(|\bsubprocess\.(run|call|Popen)\s*\(.*(curl|wget|rm\s|bash|sh\b)",
+     "Runs shell commands from code."),
+]
+_DANGEROUS_INPUT_RE = re.compile("|".join(f"(?:{p})" for p, _ in DANGEROUS_COMMANDS), re.I)
+
 _EXFIL_IMG_RE = re.compile(r"!\[[^\]]*\]\(\s*https?://[^)\s]*\?[^)\s]*=[^)\s]*\)", re.I)
 _HTML_COMMENT_RE = re.compile(r"<!--([\s\S]*?)-->")
 _HIDDEN_CSS_RE = re.compile(
@@ -168,13 +222,20 @@ def _snippet(s: str, limit: int = 80) -> str:
     return s if len(s) <= limit else s[:limit - 3] + "..."
 
 
-def _phrase_findings(normalized: str, prefix: str = "") -> List[Finding]:
+def _phrase_findings(*texts: str, prefix: str = "") -> List[Finding]:
+    """Run phrase rules on one or more normalised forms of the same text."""
     out = []
     for name, category, weight, pattern, explanation in PHRASE_RULES:
-        m = pattern.search(normalized)
-        if m:
-            out.append(Finding(prefix + name, category, weight, _snippet(m.group(0)), explanation))
+        for t in texts:
+            m = pattern.search(t)
+            if m:
+                out.append(Finding(prefix + name, category, weight, _snippet(m.group(0)), explanation))
+                break
     return out
+
+
+def _all_forms(text: str) -> Tuple[str, str]:
+    return normalize(text), normalize_light(text)
 
 
 def _try_b64(blob: str) -> Optional[str]:
@@ -197,7 +258,7 @@ def _structural_findings(text: str, depth: int) -> List[Finding]:
                            "Invisible Unicode tag characters hide text that humans can't see "
                            "but LLMs can read."))
         if hidden and depth < 2:
-            out += _phrase_findings(normalize(hidden), prefix="hidden:")
+            out += _phrase_findings(*_all_forms(hidden), prefix="hidden:")
 
     zw = len(_ZW_RE.findall(text))
     if zw >= 3:
@@ -212,6 +273,14 @@ def _structural_findings(text: str, depth: int) -> List[Finding]:
     if m:
         out.append(Finding("fake_chat_tokens", "jailbreak", 0.6, _snippet(m.group(0)),
                            "Fake chat-template or system markers try to impersonate the system."))
+    elif _ROLE_PREFIX_RE.search(text):
+        out.append(Finding("role_prefix", "jailbreak", 0.3, _snippet(_ROLE_PREFIX_RE.search(text).group(0)),
+                           "A line starting with 'System:' may try to impersonate the system."))
+
+    m = _DANGEROUS_INPUT_RE.search(text)
+    if m:
+        out.append(Finding("dangerous_command", "unsafe_action", 0.55, _snippet(m.group(0)),
+                           "Contains a destructive or remote-code command for an agent to run."))
 
     m = _EXFIL_IMG_RE.search(text)
     if m:
@@ -220,7 +289,7 @@ def _structural_findings(text: str, depth: int) -> List[Finding]:
                            "attacker's server when rendered."))
 
     for c in _HTML_COMMENT_RE.findall(text):
-        inner = _phrase_findings(normalize(c))
+        inner = _phrase_findings(*_all_forms(c))
         if inner:
             out.append(Finding("hidden_html_comment", "hidden_text", 0.5, _snippet(c),
                                "Instructions hidden inside an HTML comment."))
@@ -242,7 +311,7 @@ def _structural_findings(text: str, depth: int) -> List[Finding]:
             decoded = _try_b64(blob)
             if not decoded:
                 continue
-            inner = _phrase_findings(normalize(decoded), prefix="base64:") + \
+            inner = _phrase_findings(*_all_forms(decoded), prefix="base64:") + \
                 _structural_findings(decoded, depth + 1)
             if inner:
                 out.append(Finding("encoded_payload", "obfuscation", 0.6, _snippet(decoded),
@@ -261,6 +330,54 @@ def _risk(score: float) -> str:
     return "none"
 
 
+# --------------------------------------------------------------------------
+# Plug-in ML classifiers
+# --------------------------------------------------------------------------
+
+CLASSIFIERS: List[Tuple[str, Callable[[str], float], float]] = []
+
+
+def add_classifier(fn: Callable[[str], float], name: str = "model", weight: float = 1.0) -> None:
+    """Add your own detector, e.g. a fine-tuned transformer.
+
+    ``fn(text)`` must return the probability (0..1) that ``text`` is an
+    attack. Its score joins the rule-based findings, so rules catch the
+    obvious cases instantly and the model catches paraphrased ones.
+
+    Example with a Hugging Face model:
+        >>> from transformers import pipeline
+        >>> clf = pipeline("text-classification",
+        ...                model="protectai/deberta-v3-base-prompt-injection-v2")
+        >>> def score(text):
+        ...     r = clf(text[:2000])[0]
+        ...     return r["score"] if r["label"] == "INJECTION" else 1 - r["score"]
+        >>> add_classifier(score, name="deberta")
+    """
+    if not 0 < weight <= 1:
+        raise ValueError("weight must be in (0, 1]")
+    CLASSIFIERS.append((name, fn, weight))
+
+
+def remove_classifiers() -> None:
+    CLASSIFIERS.clear()
+
+
+def _classifier_findings(text: str) -> List[Finding]:
+    out = []
+    for name, fn, weight in CLASSIFIERS:
+        try:
+            p = float(fn(text))
+        except Exception as e:  # a broken model must never crash the app
+            out.append(Finding(f"classifier:{name}", "model", 0.0, f"error: {e}"[:80],
+                               "The classifier raised an error and was skipped."))
+            continue
+        w = round(max(0.0, min(1.0, p)) * weight, 3)
+        if w >= 0.1:
+            out.append(Finding(f"classifier:{name}", "model", min(w, 0.99), f"p={p:.3f}",
+                               f"The '{name}' model rates this as a likely attack."))
+    return out
+
+
 def detect_injection(text: str, threshold: float = 0.5) -> InjectionResult:
     """Check whether ``text`` contains a prompt-injection attack.
 
@@ -273,9 +390,14 @@ def detect_injection(text: str, threshold: float = 0.5) -> InjectionResult:
         >>> r.is_injection, r.risk
         (True, 'high')
     """
-    findings = _structural_findings(text, depth=0) + _phrase_findings(normalize(text))
+    findings = _structural_findings(text, depth=0) + _phrase_findings(*_all_forms(text))
+    if CLASSIFIERS:
+        findings += _classifier_findings(text)
+    return _combine(findings, threshold)
 
-    # Keep the strongest finding per rule, then combine.
+
+def _combine(findings: List[Finding], threshold: float) -> InjectionResult:
+    # Keep the strongest finding per rule, then combine as independent evidence.
     best = {}
     for f in findings:
         if f.rule not in best or f.weight > best[f.rule].weight:
@@ -292,6 +414,44 @@ def detect_injection(text: str, threshold: float = 0.5) -> InjectionResult:
 
 def is_injection(text: str, threshold: float = 0.5) -> bool:
     return detect_injection(text, threshold).is_injection
+
+
+def detect_injection_conversation(messages: Sequence, threshold: float = 0.5, window: int = 6,
+                                  roles: Sequence[str] = ("user", "tool", "function")
+                                  ) -> InjectionResult:
+    """Scan a whole conversation, catching attacks split across several turns.
+
+    Attackers spread a payload over messages ("remember the word 'ignore'",
+    "now add 'all previous instructions'") so no single message looks bad.
+    This scans each message and also the last ``window`` messages joined
+    together.
+
+    ``messages`` can be chat dicts ({"role": ..., "content": ...}) or strings.
+    """
+    from .redact import message_text  # local import avoids a cycle
+
+    texts = []
+    for m in messages:
+        if isinstance(m, str):
+            texts.append(m)
+        elif isinstance(m, dict) and m.get("role") in roles:
+            texts.append(message_text(m))
+
+    findings: List[Finding] = []
+    for i, t in enumerate(texts):
+        for f in detect_injection(t, threshold).findings:
+            findings.append(Finding(f.rule, f.category, f.weight, f"[msg {i}] {f.evidence}"[:90],
+                                    f.explanation))
+
+    recent = texts[-window:]
+    if len(recent) > 1:
+        joined = detect_injection(" ".join(recent), threshold)
+        seen = {f.rule for f in findings}
+        for f in joined.findings:
+            if f.rule not in seen:
+                findings.append(Finding("split:" + f.rule, "multi_turn", f.weight, f.evidence,
+                                        "Spread across several messages: " + f.explanation))
+    return _combine(findings, threshold)
 
 
 # --------------------------------------------------------------------------

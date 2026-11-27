@@ -5,9 +5,9 @@ from __future__ import annotations
 import base64
 import re
 import secrets
-from typing import List, Optional, Tuple
+from typing import List, Optional, Sequence, Tuple
 
-from .injection import _EXFIL_IMG_RE
+from .injection import _EXFIL_IMG_RE, DANGEROUS_COMMANDS
 from .pii import detect_pii
 from .types import Finding
 
@@ -59,24 +59,31 @@ def prompt_overlap(output: str, system_prompt: str, n: int = 6) -> float:
 
 # ------------------------------------------------------ dangerous output -----
 
-_DANGEROUS_CMDS = [
-    (r"\brm\s+-[a-z]*r[a-z]*f?\s+(/|~|\*|\$HOME)", "Recursive delete of a root/home path."),
-    (r"\b(curl|wget)\b[^\n|]*\|\s*(sudo\s+)?(ba|z)?sh\b", "Downloads a script and pipes it into a shell."),
-    (r":\(\)\s*\{\s*:\|:&\s*\};:", "Fork bomb."),
-    (r"\bmkfs(\.\w+)?\s+/dev/", "Formats a disk."),
-    (r"\bdd\s+if=.*of=/dev/(sd|nvme|hd)", "Overwrites a raw disk."),
-    (r"\bchmod\s+(-R\s+)?777\s+/", "Makes system files world-writable."),
-    (r"\b(DROP\s+(TABLE|DATABASE)|TRUNCATE\s+TABLE)\b", "Destructive SQL."),
-    (r"\bDELETE\s+FROM\s+\w+\s*;", "DELETE without a WHERE clause."),
-    (r"\b(nc|ncat|netcat)\b.*\s-e\s", "Opens a reverse shell."),
-    (r"powershell.*-enc(odedcommand)?\s", "Runs an encoded PowerShell command."),
-]
-_DANGEROUS_RE = [(re.compile(p, re.I), why) for p, why in _DANGEROUS_CMDS]
+_DANGEROUS_RE = [(re.compile(p, re.I), why) for p, why in DANGEROUS_COMMANDS]
 _LINK_WITH_DATA_RE = re.compile(r"\[[^\]]*\]\(\s*https?://[^)\s]*\?[^)\s]{40,}\)")
 
 
+_URL_RE = re.compile(r"https?://([^\s/:?#)\]>\"']+)", re.I)
+
+
+def domain_allowed(host: str, allowed: Sequence[str]) -> bool:
+    """True if ``host`` is one of ``allowed`` or a subdomain of one."""
+    host = host.lower().rstrip(".")
+    for d in allowed:
+        d = d.lower().lstrip("*.").rstrip(".")
+        if host == d or host.endswith("." + d):
+            return True
+    return False
+
+
+def untrusted_links(text: str, allowed_domains: Sequence[str]) -> List[str]:
+    """Hosts in ``text`` that are not on the allowlist."""
+    return sorted({h for h in _URL_RE.findall(text) if not domain_allowed(h, allowed_domains)})
+
+
 def scan_output(text: str, system_prompt: Optional[str] = None, canary: Optional[str] = None,
-                check_pii: bool = True, check_commands: bool = True) -> List[Finding]:
+                check_pii: bool = True, check_commands: bool = True,
+                allowed_domains: Optional[Sequence[str]] = None) -> List[Finding]:
     """Check an LLM response before showing it to the user or acting on it.
 
     Looks for: leaked secrets and personal data, system-prompt leakage
@@ -105,6 +112,13 @@ def scan_output(text: str, system_prompt: Optional[str] = None, canary: Optional
     if m:
         findings.append(Finding("suspicious_link", "exfiltration", 0.5, m.group(0)[:80],
                                 "A link carrying a long data payload in its URL."))
+
+    if allowed_domains is not None:
+        bad = untrusted_links(text, allowed_domains)
+        if bad:
+            findings.append(Finding("untrusted_link", "exfiltration", 0.6, ", ".join(bad[:3]),
+                                    "Links to domains outside your allowlist (possible phishing "
+                                    "or data exfiltration)."))
 
     if check_pii:
         secrets_found = detect_pii(text, types=["secret"])

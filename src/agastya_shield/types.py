@@ -44,33 +44,55 @@ class Vault:
     again with ``Vault.from_dict``.
     """
 
-    mapping: Dict[str, str] = field(default_factory=dict)   # placeholder -> original
+    mapping: Dict[str, str] = field(default_factory=dict)   # placeholder or fake -> original
     counters: Dict[str, int] = field(default_factory=dict)  # type -> last number used
-    # (type, original) -> placeholder, for fast lookups. Rebuilt from `mapping`.
+    fakes: Dict[str, str] = field(default_factory=dict)     # fake value -> entity type
+    # (type, original, kind) -> replacement, for fast lookups. Rebuilt from `mapping`.
     _reverse: Dict[tuple, str] = field(default_factory=dict, repr=False, compare=False)
 
     def __post_init__(self) -> None:
-        for ph, original in self.mapping.items():
-            entity_type = ph[1:].rsplit("_", 1)[0]
-            self._reverse[(entity_type, original)] = ph
+        for key, original in self.mapping.items():
+            if key in self.fakes:
+                self._reverse[(self.fakes[key], original, "fake")] = key
+            else:
+                entity_type = key[1:].rsplit("_", 1)[0]
+                self._reverse[(entity_type, original, "ph")] = key
 
     def placeholder_for(self, entity_type: str, value: str) -> str:
-        existing = self._reverse.get((entity_type, value))
+        existing = self._reverse.get((entity_type, value, "ph"))
         if existing:
             return existing
         n = self.counters.get(entity_type, 0) + 1
         self.counters[entity_type] = n
         ph = f"<{entity_type}_{n}>"
         self.mapping[ph] = value
-        self._reverse[(entity_type, value)] = ph
+        self._reverse[(entity_type, value, "ph")] = ph
         return ph
 
+    def fake_for(self, entity_type: str, value: str, make_fake) -> str:
+        """A realistic fake for ``value``; ``make_fake(n)`` builds the n-th fake."""
+        existing = self._reverse.get((entity_type, value, "fake"))
+        if existing:
+            return existing
+        n = self.counters.get(entity_type, 0) + 1
+        fake = make_fake(n)
+        while fake in self.mapping or fake == value:  # never reuse or echo a value
+            n += 1
+            fake = make_fake(n)
+        self.counters[entity_type] = n
+        self.mapping[fake] = value
+        self.fakes[fake] = entity_type
+        self._reverse[(entity_type, value, "fake")] = fake
+        return fake
+
     def to_dict(self) -> dict:
-        return {"mapping": dict(self.mapping), "counters": dict(self.counters)}
+        return {"mapping": dict(self.mapping), "counters": dict(self.counters),
+                "fakes": dict(self.fakes)}
 
     @classmethod
     def from_dict(cls, data: dict) -> "Vault":
-        return cls(dict(data.get("mapping", {})), dict(data.get("counters", {})))
+        return cls(dict(data.get("mapping", {})), dict(data.get("counters", {})),
+                   dict(data.get("fakes", {})))
 
     def __len__(self) -> int:
         return len(self.mapping)

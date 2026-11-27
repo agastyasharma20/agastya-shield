@@ -122,6 +122,20 @@ def ipv4_valid(value: str) -> bool:
     return not (ip.is_unspecified or ip.is_loopback)
 
 
+def ipv6_valid(value: str) -> bool:
+    try:
+        ip = ipaddress.IPv6Address(value)
+    except ValueError:
+        return False
+    return not (ip.is_unspecified or ip.is_loopback)
+
+
+# Two-letter codes used in Indian driving licences and vehicle registrations.
+IN_STATE_CODES = frozenset(
+    "AN AP AR AS BR CH CG DD DL DN GA GJ HP HR JH JK KA KL LA LD MH ML MN MP MZ NL OD OR "
+    "PB PY RJ SK TN TR TS UK UP WB".split())
+
+
 def shannon_entropy(value: str) -> float:
     """Bits per character. Random API keys score ~4.5+, English words ~3."""
     if not value:

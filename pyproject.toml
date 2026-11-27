@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "agastya-shield"
 dynamic = ["version"]
-description = "Security layer for LLM apps: redact PII and secrets (Aadhaar, PAN, UPI, cards, API keys), detect prompt injection (incl. Hindi and invisible-Unicode attacks), and scan model output. Zero dependencies."
+description = "Security layer for LLM apps and agents: redact PII and secrets (Aadhaar, PAN, UPI, cards, API keys) with reversible placeholders or realistic fakes, detect prompt injection (incl. Hindi, multi-turn and invisible-Unicode attacks), guard agent tool calls, and scan model output. Zero dependencies."
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
