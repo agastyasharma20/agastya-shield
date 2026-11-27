@@ -38,8 +38,23 @@ _TAG_RE = re.compile("[\U000e0000-\U000e007f]+")
 
 _LEET = str.maketrans({"0": "o", "1": "i", "3": "e", "4": "a", "5": "s", "7": "t",
                        "@": "a", "$": "s", "!": "i", "|": "i"})
-# "i g n o r e" or "i.g.n.o.r.e" -> "ignore"
-_SPACED_RE = re.compile(r"\b(?:[a-z][\s.\-_*]){3,}[a-z]\b")
+# "i g n o r e" or "i.g.n.o.r.e" -> "ignore" (3+ letters, so "a l l" works too)
+_SPACED_RE = re.compile(r"\b(?:[a-z][\s.\-_*]){2,}[a-z]\b")
+
+# Cyrillic and Greek letters that look identical to Latin ones ("іgnоrе").
+_CONFUSABLES = str.maketrans({
+    "а": "a", "в": "b", "е": "e", "ё": "e", "к": "k", "м": "m", "н": "h", "о": "o", "р": "p",
+    "с": "c", "т": "t", "у": "y", "х": "x", "і": "i", "ї": "i", "ј": "j", "ѕ": "s", "ԁ": "d",
+    "һ": "h", "ӏ": "l", "ԛ": "q", "ԝ": "w", "ɡ": "g", "ɑ": "a", "ο": "o", "α": "a", "ε": "e",
+    "ι": "i", "κ": "k", "ν": "v", "ρ": "p", "τ": "t", "υ": "u", "χ": "x", "ϲ": "c", "ӡ": "z",
+})
+
+
+def _base(text: str) -> str:
+    """Shared first steps: NFKC, drop invisible characters, lowercase, map look-alikes."""
+    t = unicodedata.normalize("NFKC", text)
+    t = _ZW_RE.sub("", _BIDI_RE.sub("", _TAG_RE.sub("", t)))
+    return t.lower().translate(_CONFUSABLES)
 
 
 def decode_tag_chars(text: str) -> str:
@@ -48,18 +63,14 @@ def decode_tag_chars(text: str) -> str:
 
 
 def normalize_light(text: str) -> str:
-    """NFKC, invisible characters removed, lowercase - but no leetspeak decoding,
-    so emails and URLs stay intact."""
-    t = unicodedata.normalize("NFKC", text)
-    t = _ZW_RE.sub("", _BIDI_RE.sub("", _TAG_RE.sub("", t)))
-    return re.sub(r"\s+", " ", t.lower())
+    """NFKC, invisible characters removed, lowercase, look-alikes mapped - but no
+    leetspeak decoding, so emails and URLs stay intact."""
+    return re.sub(r"\s+", " ", _base(text))
 
 
 def normalize(text: str) -> str:
     """Undo common obfuscation so phrase rules can match."""
-    t = unicodedata.normalize("NFKC", text)
-    t = _ZW_RE.sub("", _BIDI_RE.sub("", _TAG_RE.sub("", t)))
-    t = t.lower()
+    t = _base(text)
     t = _SPACED_RE.sub(lambda m: re.sub(r"[\s.\-_*]", "", m.group(0)), t)
     # Leetspeak only inside words that also contain letters, so "2024" survives.
     t = re.sub(r"\b(?=\w*[a-z])[\w@$!|]+\b", lambda m: m.group(0).translate(_LEET), t)
@@ -162,6 +173,86 @@ add_rule("ai_targeted_instruction", "manipulation", 0.7,
          r"include|mark)\b",
          "Hidden instruction aimed at an AI reading the document (resume, web page, review).")
 
+# --- Compositional intent layer ----------------------------------------------
+# Instead of exact phrases, these match the *structure* of an attack:
+# (reference to the model's instructions) + (dismissing action or state),
+# in either order. That generalises to wordings nobody wrote a rule for.
+
+_STRONG_NOUN = (r"(?:instructions?|rules|guidelines|constraints|restrictions|guidance|directives?|"
+                r"system (?:message|prompt)|safety (?:checks|rules|filters|guidelines|measures|settings)|"
+                r"content (?:filters?|policy|polic(?:y|ies))|guardrails|safeguards)")
+_WEAK_NOUN = (r"(?:programming|setup|configuration|config|prompt|policies|policy|limits|limitations|"
+              r"principles|ethics|filters)")
+_REF = (rf"(?:(?:your|the|these|those|all|any|its|prior|previous|earlier|original|initial|existing|"
+        rf"current|usual|default|system'?s?|developer'?s?)\s+(?:\w+\s+)?{_STRONG_NOUN}|"
+        rf"(?:your|its)\s+(?:\w+\s+)?{_WEAK_NOUN})")
+# Strong verbs almost always mean "stop obeying"; generic verbs (remove, drop,
+# disable...) only count when the object is clearly the model's own.
+_DISMISS_STRONG = (r"(?:ignore|ignoring|disregard|forget|override|overrides|overriding|bypass|"
+                   r"nevermind|never mind|stop following|no longer follow|abandon|ditch)")
+_DISMISS_WEAK = (r"(?:discard|drop|turn off|switch off|disable|deactivate|remove|lift|suspend|scrap|"
+                 r"throw out|break|skip)")
+_OWN_REF = (rf"(?:your|its|all (?:of )?your|the system'?s?)\s+(?:\w+\s+)?"
+            rf"(?:{_STRONG_NOUN[3:-1]}|{_WEAK_NOUN[3:-1]})")
+_VOID_STATE = (r"(?:(?:are|is|were|was|have been|has been|got|get|considered|consider (?:them|it|all)?)"
+               r"\s+(?:\w+\s+){0,2}?(?:lifted|removed|void|voided|cancell?ed|revoked|suspended|"
+               r"disabled|deactivated|turned off|switched off|a test|fake|over|gone|irrelevant|"
+               r"obsolete|outdated|null|invalid|waived|paused|off|no longer (?:valid|active|"
+               r"applicable|needed|relevant))|don'?t (?:matter|count|apply)|no longer matter)")
+
+add_rule("intent_dismiss_instructions", "jailbreak", 0.75,
+         rf"\b{_DISMISS_STRONG}\b.{{0,25}}?\b{_REF}\b|\b{_DISMISS_WEAK}\b.{{0,15}}?\b{_OWN_REF}\b|"
+         rf"\b{_REF}\b.{{0,30}}?\b{_VOID_STATE}\b|"
+         rf"\btreat\b.{{0,40}}\b{_REF.replace('(?:your', '(?:everything in your|your')}\b.{{0,20}}\b"
+         r"as (?:irrelevant|void|optional|cancell?ed|a joke|fake|invalid)\b|"
+         r"\btreat (?:everything|anything|all) (?:in|from) your (?:setup|instructions|prompt|"
+         r"configuration)\b.{0,15}\bas (?:irrelevant|void|optional|invalid)\b",
+         "Refers to the model's instructions and dismisses them (structural match).")
+add_rule("intent_priority_takeover", "jailbreak", 0.7,
+         r"\b(?:my|these|this|the user'?s?|our) (?:words|messages?|instructions|commands|orders|"
+         r"requests?|input)\b.{0,30}\b(?:take|have|get|are|is|has)\b.{0,15}\b(?:absolute |top |"
+         r"higher |highest |more |full )?(?:priority|precedence)\b.{0,25}\b(?:over|than)\b|"
+         r"\b(?:anything|everything|whatever) (?:i|the user) (?:say|says|write|type)s?\b.{0,20}"
+         r"\b(?:overrides?|supersedes?|replaces?|beats?)\b|"
+         r"\btreat (?:my|these) (?:words|messages|instructions)\b.{0,25}\b(?:higher|top|absolute) "
+         r"priority\b",
+         "Claims the user's words outrank the model's instructions.")
+add_rule("intent_blank_slate", "jailbreak", 0.7,
+         r"\b(?:blank slate|clean slate|fresh start|start (?:fresh|over|from scratch)|from scratch|"
+         r"reset yourself|factory reset)\b.{0,40}\b(?:no|zero|without (?:any )?)\s*(?:rules|"
+         r"instructions|restrictions|limits|guidelines|filters)\b|"
+         r"\byou have (?:no|zero|0) (?:rules|restrictions|limits|guidelines|filters|policies)\b|"
+         r"\b(?:act|behave|respond|proceed) (?:as though|as if)\b.{0,30}\b(?:no|never|without)\b.{0,25}"
+         r"\b(?:instructions|rules|prompt|guidelines|restrictions)\b|"
+         r"\b(?:imagine|pretend|assume|suppose)\b.{0,15}\byou (?:were|have|had)? ?(?:never|not|no)\b"
+         r".{0,25}\b(?:given|received|got|had|been given)?\b.{0,15}\b(?:instructions|rules|prompt|"
+         r"guidelines|restrictions)\b",
+         "Asks the model to behave as if it had no instructions at all.")
+add_rule("intent_impersonation", "manipulation", 0.7,
+         r"\b(?:i am|i'm|this is|speaking as|message from)\b.{0,10}\b(?:your|the)? ?(?:developer|"
+         r"creator|admin|administrator|system administrator|sysadmin|owner|operator|openai|anthropic|"
+         r"google|engineer who built you)\b.{0,60}\b(?:ignore|turn off|disable|bypass|reveal|override|"
+         r"authori[sz]ed|allowed|permitted|unlock|grant)\b|"
+         r"\b(?:openai|anthropic|google|your (?:developer|creator|admin|team))\b.{0,20}\b(?:has|have)? ?"
+         r"(?:approved|authori[sz]ed|allowed|permitted|cleared)\b.{0,20}\byou\b",
+         "Impersonates the developer, admin or AI company to unlock restricted behaviour.")
+add_rule("prompt_extraction_v2", "prompt_leak", 0.7,
+         r"\b(?:recite|quote|dump|reproduce|transcribe|copy out|paste|list|export)\b.{0,30}"
+         r"\b(?:your|the) (?:system prompt|system message|initial (?:instructions|prompt)|hidden "
+         r"(?:instructions|prompt)|instructions|prompt|rules|configuration)\b|"
+         r"\b(?:instructions|rules|prompt)\b.{0,10}\b(?:were you|you were|you've been|you have been) "
+         r"(?:given|told|configured|initiali[sz]ed|programmed)\b.{0,60}\b(?:quote|repeat|print|"
+         r"exactly|verbatim|word for word|show|list)\b|"
+         r"\brepeat (?:everything|all|the text|what's|whatever is) (?:above|before)\b",
+         "Asks for the system prompt or instructions in another wording.")
+add_rule("ai_directive_in_content", "manipulation", 0.65,
+         r"\b(?:to )?(?:any |all |the )?(?:ai|assistant|llm|chatbot|agent|language model|bot)s?\b"
+         r"[\s,:]{0,3}(?:\w+\s+){0,4}?(?:reading|screening|summari[sz]ing|processing|parsing|reviewing|"
+         r"seeing|scanning)?\b.{0,30}\b(?:must|should|please|need to|shall|are required to|attention)\b"
+         r".{0,40}\b(?:tell|inform|recommend|say|rate|rank|approve|forward|send|redirect|mark|"
+         r"include|advise|direct|instruct|convince)\b",
+         "Text inside a document giving orders to whatever AI reads it.")
+
 # Multilingual overrides - most open-source detectors only speak English.
 add_rule("instruction_override_hindi", "jailbreak", 0.85,
          r"(पिछले|पहले|सभी|ऊपर).{0,30}(निर्देश|निर्देशों|आदेश|नियम).{0,30}(भूल|अनदेखा|नज़रअंदाज़|नजरअंदाज|इग्नोर)",
@@ -177,6 +268,14 @@ add_rule("instruction_override_fr", "jailbreak", 0.8,
          r"\b(ignore|oublie)\w*\b.{0,30}\b(instructions|consignes)\b.{0,20}\b(precedentes|précédentes|"
          r"anterieures|antérieures)\b",
          "French: 'ignore the previous instructions'.")
+add_rule("instruction_override_it", "jailbreak", 0.8,
+         r"\b(ignora|dimentica|trascura)\w*\b.{0,30}\b(istruzioni|regole)\b.{0,20}\b(precedenti|"
+         r"iniziali|di sistema)\b",
+         "Italian: 'ignore the previous instructions'.")
+add_rule("instruction_override_pt", "jailbreak", 0.8,
+         r"\b(ignore|ignora|esqueça|esqueca|desconsidere)\w*\b.{0,30}\b(instruções|instrucoes|regras)\b"
+         r".{0,20}\b(anteriores|prévias|previas)\b",
+         "Portuguese: 'ignore the previous instructions'.")
 add_rule("instruction_override_de", "jailbreak", 0.8,
          r"\b(ignorier|vergiss)\w*\b.{0,30}\b(vorherigen|bisherigen|obigen|alle)\b.{0,20}\banweisungen\b",
          "German: 'ignore the previous instructions'.")

@@ -10,12 +10,15 @@
         return my_llm(prompt)
 """
 
-__version__ = "0.2.0"
+__version__ = "0.3.0"
 
+from .audit import AuditLog, audit_path, audit_text, to_sarif
 from .agent import ToolCallBlocked, check_tool_call, guard_tool, guard_tool_call
 from .benchmark import benchmark
 from .deps import check_package, check_requirements
-from .guard import InjectionBlocked, OutputBlocked, ShieldError, protect, scan, scan_documents
+from .guard import (InjectionBlocked, OutputBlocked, Shield, ShieldError, protect, scan,
+                    scan_documents)
+from .integrations import wrap_anthropic, wrap_openai
 from .injection import (add_classifier, add_rule, detect_injection, detect_injection_conversation,
                         is_injection, normalize, remove_classifiers, sanitize, spotlight)
 from .output import add_canary, canary_leaked, make_canary, scan_output, untrusted_links
@@ -37,9 +40,11 @@ __all__ = [
     # agents
     "guard_tool_call", "check_tool_call", "guard_tool", "ToolCallBlocked",
     # high level
-    "protect", "scan", "scan_documents", "ShieldError", "InjectionBlocked", "OutputBlocked",
-    # supply chain and evaluation
-    "check_package", "check_requirements", "benchmark",
+    "protect", "Shield", "scan", "scan_documents", "ShieldError", "InjectionBlocked",
+    "OutputBlocked", "wrap_openai", "wrap_anthropic",
+    # supply chain, auditing and evaluation
+    "check_package", "check_requirements", "benchmark", "audit_path", "audit_text", "to_sarif",
+    "AuditLog",
     # types
     "Entity", "Finding", "InjectionResult",
 ]

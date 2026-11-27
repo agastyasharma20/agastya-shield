@@ -7,6 +7,7 @@
     agastya-shield sanitize page.html
     agastya-shield output reply.txt           scan an LLM response
     agastya-shield deps requirements.txt      typosquat / hallucinated packages
+    agastya-shield audit ./docs --format sarif  poisoned docs + leaked secrets in a folder
     agastya-shield benchmark                  accuracy on the held-out test set
     agastya-shield detectors                  list all detectors
 
@@ -122,6 +123,32 @@ def cmd_deps(args) -> int:
     return 1 if problems else 0
 
 
+def cmd_audit(args) -> int:
+    from .audit import audit_path, to_sarif
+
+    result = audit_path(args.path, threshold=args.threshold, include_pii=args.pii,
+                        extensions=args.ext or None)
+    findings = result["findings"]
+    if args.format == "sarif":
+        print(json.dumps(to_sarif(result), indent=2))
+    elif args.format == "json":
+        print(json.dumps(result, indent=2, ensure_ascii=False))
+    else:
+        print(_c(BOLD, f"agastya-shield audit - {result['files_scanned']} files scanned"))
+        if not findings:
+            print(_c(GREEN, "No injections or secrets found."))
+        for f in findings:
+            colour = RED if f["severity"] == "error" else YELLOW
+            print(f"{f['file']}:{f['line']}: {_c(colour, f['kind'])} {f['rule']} - {f['message']}")
+            print(f"    {f['evidence']}")
+        for s in result["skipped"]:
+            print(f"skipped: {s}", file=sys.stderr)
+        if findings:
+            print(", ".join(f"{k}: {v}" for k, v in sorted(result["summary"].items())))
+    blocking = [f for f in findings if f["kind"] != "pii" or args.fail_on_pii]
+    return 1 if blocking else 0
+
+
 def cmd_benchmark(args) -> int:
     r = benchmark(args.dataset, threshold=args.threshold)
     if args.json:
@@ -195,9 +222,18 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--json", action="store_true")
     s.set_defaults(func=cmd_deps)
 
+    s = sub.add_parser("audit", help="scan a folder for poisoned documents and leaked secrets")
+    s.add_argument("path", help="file or folder (RAG corpus, repo, docs)")
+    s.add_argument("--format", choices=["text", "json", "sarif"], default="text")
+    s.add_argument("--threshold", type=float, default=0.5)
+    s.add_argument("--pii", action="store_true", help="also report personal data")
+    s.add_argument("--fail-on-pii", action="store_true", help="exit 1 on personal data too")
+    s.add_argument("--ext", nargs="*", help="only these file extensions, e.g. md txt html")
+    s.set_defaults(func=cmd_audit)
+
     s = sub.add_parser("benchmark", help="measure injection detection accuracy")
     s.add_argument("dataset", nargs="?", default=None,
-                   help="'heldout' (default), 'tuning', or a .jsonl file")
+                   help="'heldout_v2' (default), 'heldout', 'tuning', or a .jsonl file")
     s.add_argument("--threshold", type=float, default=0.5)
     s.add_argument("--json", action="store_true")
     s.set_defaults(func=cmd_benchmark)

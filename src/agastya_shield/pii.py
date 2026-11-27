@@ -97,6 +97,55 @@ add_detector("UK_NINO", "pii",
              priority=50)
 add_detector("US_SSN", "pii", r"\b(?!000|666|9\d\d)\d{3}-(?!00)\d{2}-(?!0000)\d{4}\b", priority=50)
 
+# ------------------------------------------------- context-aware (cue words) ---
+# Names, birth dates and PIN codes have no fixed format, so these only match
+# next to a cue ("my name is", "DOB:", "pincode") to keep false alarms low.
+
+_NOT_NAMES = {
+    "a", "an", "the", "not", "very", "so", "also", "just", "here", "there", "happy", "sorry",
+    "fine", "good", "great", "ready", "sure", "unable", "interested", "looking", "writing", "trying",
+    "going", "working", "from", "in", "at", "on", "new", "back", "done", "glad", "excited",
+    "available", "free", "busy", "late", "okay", "ok", "well", "still", "currently", "now",
+    "applying", "reaching", "calling", "following", "a student", "studying", "sharing", "hoping",
+    "planning", "using", "learning", "building", "confused", "stuck", "afraid", "aware", "able",
+    # greetings / audiences
+    "world", "everyone", "all", "team", "guys", "folks", "friends", "sir", "madam", "mam", "maam",
+    "there", "again", "bro", "bhai", "dost", "ji",
+    # tech and products that follow "this is" / "hello"
+    "python", "java", "javascript", "google", "chrome", "windows", "linux", "android", "ios",
+    "github", "claude", "chatgpt", "gpt", "gemini", "openai", "anthropic", "excel", "word", "sql",
+    "react", "django", "flask", "fastapi", "docker", "version", "chapter", "section", "part",
+    "step", "page", "my", "our", "your", "it", "this", "that", "what", "how", "why",
+    # calendar words
+    "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday", "january",
+    "february", "march", "april", "june", "july", "august", "september", "october", "november",
+    "december", "today", "tomorrow", "yesterday", "morning", "evening",
+}
+_NAME = r"([A-Z][a-z]{1,20}(?:\s+[A-Z][a-z]{1,20}){0,2})"
+
+
+def _real_name(value: str) -> bool:
+    return value.split()[0].lower() not in _NOT_NAMES
+
+
+add_detector("PERSON", "pii",
+             r"(?:(?i:\bmy name is|\bi am|\bi'm|\bthis is|\bname\s*:|\bnamed|\bcalled|\bsigned,?|"
+             r"\bregards,?|\bthanks,?|\bdear|\bhi|\bhello|\bhey)\s+|"
+             r"\b(?:Mr|Mrs|Ms|Miss|Dr|Prof|Shri|Smt|Sri|Kumari)\.?\s+)" + _NAME + r"\b",
+             group=1, validate=_real_name, priority=35)
+
+_DATE = (r"(\d{1,2}[/\-.]\d{1,2}[/\-.](?:19|20)\d{2}|(?:19|20)\d{2}-\d{1,2}-\d{1,2}|"
+         r"\d{1,2}(?:st|nd|rd|th)?\s+(?i:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*"
+         r",?\s+(?:19|20)\d{2})")
+add_detector("DATE_OF_BIRTH", "pii",
+             r"(?i:\b(?:dob|d\.o\.b\.?|date of birth|birth ?date|born on|born))\s*[:\-]?\s*(?:is\s+)?"
+             + _DATE, group=1, priority=58)
+
+add_detector("IN_PINCODE", "pii",
+             r"(?:(?i:\bpin ?code|\bpin|\bpostal code|\bpost code|\bzip(?: code)?)\s*(?:no\.?|number)?"
+             r"\s*[:\-]?\s*|,\s*[A-Z][a-z]{2,}(?:\s[A-Z][a-z]+)?\s*[-,]?\s*)([1-8]\d{2}\s?\d{3})\b(?!\d)",
+             group=1, priority=48)
+
 # Off by default (noisy): long random-looking strings, e.g. unknown API keys.
 add_detector("HIGH_ENTROPY_SECRET", "secret", r"\b[A-Za-z0-9_\-+/]{32,}\b",
              validate=lambda s: v.shannon_entropy(s) > 4.3 and any(c.isdigit() for c in s),

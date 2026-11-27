@@ -102,7 +102,37 @@ def fake_ssn(n: int, original: str) -> str:
     return f"900-{(n % 99) + 1:02d}-{n % 10000:04d}"  # 9xx is never issued
 
 
+_FAKE_FIRST = ["Aarav", "Diya", "Kabir", "Meera", "Rohan", "Ananya", "Vikram", "Isha", "Arjun",
+               "Kavya", "Dev", "Nisha", "Aditya", "Pooja", "Siddharth", "Tara", "Neel", "Riya"]
+_FAKE_LAST = ["Verma", "Iyer", "Khanna", "Rao", "Kapoor", "Menon", "Joshi", "Das", "Bose", "Gill"]
+
+
+def fake_person(n: int, original: str) -> str:
+    """Keeps the same number of name parts: 'Riya' -> 'Kabir', 'Riya Sharma' -> 'Kabir Rao'."""
+    r = _rng("person", n)
+    parts = [r.choice(_FAKE_FIRST)] + [r.choice(_FAKE_LAST) for _ in original.split()[1:]]
+    return " ".join(parts)
+
+
+def fake_dob(n: int, original: str) -> str:
+    year = 1980 + n % 25
+    if "-" in original and original[:4].isdigit():
+        return f"{year}-01-{(n % 28) + 1:02d}"
+    sep = next((c for c in original if c in "/-."), "/")
+    if any(c.isalpha() for c in original):
+        return f"{(n % 28) + 1} January {year}"
+    return f"{(n % 28) + 1:02d}{sep}01{sep}{year}"
+
+
+def fake_pincode(n: int, original: str) -> str:
+    code = f"{999000 + n % 1000}"  # 9xxxxx is the Army Postal Service range, not a home address
+    return f"{code[:3]} {code[3:]}" if " " in original else code
+
+
 FAKERS: Dict[str, Callable[[int, str], str]] = {
+    "PERSON": fake_person,
+    "DATE_OF_BIRTH": fake_dob,
+    "IN_PINCODE": fake_pincode,
     "EMAIL": fake_email,
     "IN_PHONE": fake_in_phone,
     "AADHAAR": fake_aadhaar,

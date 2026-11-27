@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.3.0
+**New**
+- `wrap_openai(client)` / `wrap_anthropic(client)`: drop-in wrappers for the official SDKs. They cover sync, async and streaming; restore tool-call arguments so tools receive the real values; and accept `guard_tools=` to check tool calls before execution. Tested against the real SDKs via a mock HTTP transport.
+- `Shield` class: the configured pipeline behind `protect` and the wrappers (`prepare` / `finish` / `stream` / `astream`).
+- `vault_scope="call"`: one vault per request, so one user's data can never be restored into another user's reply. This is the default for the client wrappers.
+- Compositional intent layer for injection: instruction references plus dismissal in either order, priority takeover, blank slate, impersonation of the developer or AI company, and new extraction wordings.
+- Cyrillic/Greek look-alike letters are normalised (`Іgnоrе` -> `ignore`); spaced-out 3-letter words are joined.
+- Italian and Portuguese instruction-override rules (8 languages total).
+- Context-aware detectors `PERSON`, `DATE_OF_BIRTH`, `IN_PINCODE` (only next to cue words), with realistic fakes.
+- `agastya-shield audit PATH`: scan a corpus or repo for poisoned documents and leaked secrets, with line numbers; text, JSON or **SARIF** for GitHub code scanning. Python: `audit_path`, `audit_text`, `to_sarif`.
+- `AuditLog`: thread-safe JSON-lines audit trail for `on_event`; never stores content.
+- Held-out benchmark v2 (now the default for `benchmark()`): recall 55% -> 90% at 100% precision versus v0.2.
+
+**Fixed**
+- `protect` no longer hides that an async function is async (`inspect.iscoroutinefunction` stays true), and it handles decorated async functions that return awaitables.
+
 ## 0.2.0
 **New**
 - `redact(mode="fake")`: realistic, checksum-valid, reversible fake values (Aadhaar passes Verhoeff, GSTIN keeps its state code, reserved test ranges for email/IP/cards).

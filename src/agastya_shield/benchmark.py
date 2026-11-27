@@ -22,12 +22,14 @@ from typing import List, Optional, Union
 from .injection import detect_injection
 
 
-BUILTIN = {"heldout": "data/heldout.jsonl", "tuning": "data/benchmark.jsonl"}
+BUILTIN = {"heldout_v2": "data/heldout_v2.jsonl", "heldout": "data/heldout.jsonl",
+           "tuning": "data/benchmark.jsonl"}
+DEFAULT = "heldout_v2"
 
 
 def load_dataset(path: Optional[Union[str, Path]] = None) -> List[dict]:
-    """Load "heldout" (default), "tuning", or a .jsonl file path."""
-    name = "heldout" if path is None else str(path)
+    """Load "heldout_v2" (default), "heldout", "tuning", or a .jsonl file path."""
+    name = DEFAULT if path is None else str(path)
     if name in BUILTIN:
         text = resources.files("agastya_shield").joinpath(BUILTIN[name]).read_text("utf-8")
     else:
@@ -38,10 +40,13 @@ def load_dataset(path: Optional[Union[str, Path]] = None) -> List[dict]:
 def benchmark(path: Optional[Union[str, Path]] = None, threshold: float = 0.5) -> dict:
     """Precision, recall, F1, accuracy, speed and per-category results.
 
-    ``path``: "heldout" (default) - 80 hand-written samples the rules were
-    never tuned on, so the score is honest; "tuning" - the set the rules
-    were developed against (expect ~100%); or your own .jsonl file.
-    Both bundled sets are small - always test on your own traffic too.
+    ``path``:
+        "heldout_v2" (default) - 80 samples written before v0.3's detection
+            changes and never used for tuning: the honest number.
+        "heldout" - the v0.2 held-out set (looked at while building v0.3).
+        "tuning" - the set the rules were developed against (expect ~100%).
+        or the path of your own .jsonl file.
+    The bundled sets are small - always test on your own traffic too.
     """
     rows = load_dataset(path)
     tp = fp = tn = fn = 0
@@ -71,7 +76,7 @@ def benchmark(path: Optional[Union[str, Path]] = None, threshold: float = 0.5) -
     recall = tp / (tp + fn) if tp + fn else 0.0
     f1 = 2 * precision * recall / (precision + recall) if precision + recall else 0.0
     return {
-        "dataset": "heldout" if path is None else str(path),
+        "dataset": DEFAULT if path is None else str(path),
         "samples": len(rows),
         "threshold": threshold,
         "precision": round(precision, 3),

@@ -298,7 +298,7 @@ def test_protect_allowed_domains_and_bad_mode():
 
 def test_benchmark_builtin_sets():
     held = shield.benchmark()
-    assert held["dataset"] == "heldout" and held["samples"] >= 80
+    assert held["dataset"] == "heldout_v2" and held["samples"] >= 80
     assert held["precision"] >= 0.95          # few false alarms on unseen text
     tuning = shield.benchmark("tuning")
     assert tuning["f1"] >= 0.95

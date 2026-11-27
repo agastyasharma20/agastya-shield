@@ -85,13 +85,204 @@ def _is_async_stream(obj) -> bool:
     return hasattr(obj, "__anext__")
 
 
-def protect(llm_fn: Optional[Callable] = None, *, redact_pii: bool = True,
-            redact_mode: str = "placeholder", allow: Optional[Sequence[str]] = None,
-            block_injection: bool = True, threshold: float = 0.5, sanitize_input: bool = True,
-            scan_responses: bool = True, block_unsafe_output: bool = False,
-            allowed_domains: Optional[Sequence[str]] = None,
-            system_prompt: Optional[str] = None, canary: Optional[str] = None,
-            vault: Optional[Vault] = None, on_event: Optional[Callable[[dict], None]] = None):
+class Shield:
+    """A configured security pipeline, shared by ``protect`` and the client wrappers.
+
+    One ``Shield`` = one conversation: it owns the vault, so placeholders stay
+    consistent across turns. Use it directly when you control the LLM call:
+
+        sh = Shield(redact_mode="fake", allowed_domains=["acme.com"])
+        safe_messages, report = sh.prepare(messages)      # raises InjectionBlocked
+        reply = sh.finish(call_llm(safe_messages), report)
+
+    Options:
+        redact_pii, redact_mode ("placeholder" | "fake"), allow
+        block_injection, threshold, sanitize_input
+        scan_responses, block_unsafe_output, allowed_domains, system_prompt, canary
+        vault, on_event (receives a dict for every step - e.g. an ``AuditLog``)
+        vault_scope: "shared" (default) keeps one vault for every call, so
+            placeholders stay consistent across turns of ONE conversation.
+            "call" gives each call its own vault - use it on servers that
+            handle many users, so one user's data can never be restored into
+            another user's reply. Chat APIs resend the whole history on every
+            call, so "call" is still consistent within a conversation.
+    """
+
+    def __init__(self, *, redact_pii: bool = True, redact_mode: str = "placeholder",
+                 allow: Optional[Sequence[str]] = None, block_injection: bool = True,
+                 threshold: float = 0.5, sanitize_input: bool = True, scan_responses: bool = True,
+                 block_unsafe_output: bool = False, allowed_domains: Optional[Sequence[str]] = None,
+                 system_prompt: Optional[str] = None, canary: Optional[str] = None,
+                 vault: Optional[Vault] = None, vault_scope: str = "shared",
+                 on_event: Optional[Callable[[dict], None]] = None):
+        if redact_mode not in ("placeholder", "fake"):
+            raise ValueError("redact_mode must be 'placeholder' or 'fake' (they are reversible)")
+        if vault_scope not in ("shared", "call"):
+            raise ValueError("vault_scope must be 'shared' or 'call'")
+        if vault is not None and vault_scope == "call":
+            raise ValueError("pass either a vault (shared) or vault_scope='call', not both")
+        self.vault_scope = vault_scope
+        self.redact_pii = redact_pii
+        self.redact_mode = redact_mode
+        self.allow = allow
+        self.block_injection = block_injection
+        self.threshold = threshold
+        self.sanitize_input = sanitize_input
+        self.scan_responses = scan_responses
+        self.block_unsafe_output = block_unsafe_output
+        self.allowed_domains = allowed_domains
+        self.system_prompt = system_prompt
+        self.canary = canary
+        self.vault = vault if vault is not None else Vault()
+        self.on_event = on_event
+        self.last_report: dict = {}
+        self._on_done: Optional[Callable[[dict], None]] = None
+
+    # ---------------------------------------------------------------- events
+    def emit(self, event: str, **data) -> None:
+        if self.on_event:
+            self.on_event({"event": event, "time": time.time(), **data})
+
+    def _done(self, report: dict) -> None:
+        self.last_report = report
+        if self._on_done is not None:
+            self._on_done(report)
+
+    # ------------------------------------------------------------ input side
+    def prepare(self, user_input, *, system: Optional[str] = None):
+        """Check, clean and redact a prompt string or a list of chat messages.
+
+        Returns (safe_input, report). Raises ``InjectionBlocked``.
+        ``system`` is an optional separate system prompt (Anthropic style); it is
+        never redacted or blocked, only used for leak detection.
+        """
+        report: dict = {"blocked": False}
+        report["vault"] = self.vault if self.vault_scope == "shared" else Vault()
+        vault = report["vault"]
+        is_chat = isinstance(user_input, (list, tuple))
+        if system and not self.system_prompt:
+            report["system_prompt"] = system
+
+        if self.block_injection:
+            result = (detect_injection_conversation(user_input, self.threshold) if is_chat
+                      else detect_injection(user_input, self.threshold))  # original, tricks included
+            report["injection"] = result.to_dict()
+            if result.is_injection:
+                report["blocked"] = True
+                self._done(report)
+                self.emit("injection_blocked", score=result.score,
+                          rules=[f.rule for f in result.findings])
+                raise InjectionBlocked(result)
+
+        data = list(user_input) if is_chat else user_input
+        if self.sanitize_input:
+            changes: List[str] = []
+
+            def clean(t: str) -> str:
+                t2, ch = sanitize(t)
+                changes.extend(ch)
+                return t2
+
+            if is_chat:
+                data = [({**m, "content": _map_content(m.get("content"), clean)}
+                         if isinstance(m, dict) and m.get("role") in DEFAULT_ROLES else m)
+                        for m in data]
+            else:
+                data = clean(data)
+            if changes:
+                report["sanitized"] = sorted(set(changes))
+                self.emit("sanitized", changes=report["sanitized"])
+
+        if self.redact_pii:
+            before = len(vault)
+            if is_chat:
+                data, _ = redact_messages(data, vault=vault, mode=self.redact_mode, allow=self.allow)
+            else:
+                data, _ = redact(data, mode=self.redact_mode, vault=vault, allow=self.allow)
+            report["redacted"] = len(vault)
+            if len(vault) != before:
+                self.emit("redacted", new=len(vault) - before, total=len(vault))
+        return data, report
+
+    # ----------------------------------------------------------- output side
+    def check_output(self, text: str, report: dict) -> None:
+        """Scan a full reply; raises ``OutputBlocked`` if configured to."""
+        if not self.scan_responses:
+            return
+        findings = scan_output(text, system_prompt=self.system_prompt or report.get("system_prompt"),
+                               canary=self.canary, allowed_domains=self.allowed_domains)
+        report["output_findings"] = [f.to_dict() for f in findings]
+        if findings:
+            self.emit("output_findings", rules=[f.rule for f in findings])
+        serious = [f for f in findings if f.weight >= 0.75]
+        if self.block_unsafe_output and serious:
+            report["blocked"] = True
+            self._done(report)
+            self.emit("output_blocked", rules=[f.rule for f in serious])
+            raise OutputBlocked(serious)
+
+    def vault_for(self, report: dict) -> Vault:
+        return report.get("vault") or self.vault
+
+    def restore(self, text: str, report: Optional[dict] = None) -> str:
+        if not self.redact_pii:
+            return text
+        return restore(text, self.vault_for(report or {}))
+
+    def finish(self, reply: str, report: dict) -> str:
+        """Scan and restore a complete text reply."""
+        self.check_output(reply, report)
+        self._done(report)
+        return self.restore(reply, report)
+
+    def stream(self, chunks: Iterable[str], report: dict):
+        """Restore a stream of text chunks; scans the full text at the end."""
+        raw: List[str] = []
+
+        def tap(cs):
+            for c in cs:
+                raw.append(c)
+                yield c
+
+        source = tap(chunks)
+        out = restore_stream(source, self.vault_for(report)) if self.redact_pii else source
+        for piece in out:
+            yield piece
+        self.check_output("".join(raw), report)
+        self._done(report)
+
+    async def astream(self, chunks, report: dict):
+        raw: List[str] = []
+
+        async def tap(cs):
+            async for c in cs:
+                raw.append(c)
+                yield c
+
+        source = tap(chunks)
+        out = arestore_stream(source, self.vault_for(report)) if self.redact_pii else source
+        async for piece in out:
+            yield piece
+        self.check_output("".join(raw), report)
+        self._done(report)
+
+    def handle(self, reply, report: dict):
+        """Route any reply type: str, sync stream, async stream, or other (untouched)."""
+        if isinstance(reply, str):
+            return self.finish(reply, report)
+        if _is_async_stream(reply):
+            return self.astream(reply, report)
+        if _is_sync_stream(reply):
+            return self.stream(reply, report)
+        self._done(report)
+        return reply
+
+
+async def _await_then(sh: "Shield", pending, report: dict):
+    return sh.handle(await pending, report)
+
+
+def protect(llm_fn: Optional[Callable] = None, **options):
     """Wrap any function that sends a prompt to an LLM.
 
     The wrapped function's first argument is either a prompt string or a list
@@ -101,155 +292,37 @@ def protect(llm_fn: Optional[Callable] = None, *, redact_pii: bool = True,
     because it only sees text in and text out.
 
     Pipeline:
-        input  -> sanitize -> injection check -> redact PII -> LLM
+        input  -> injection check -> sanitize -> redact PII -> LLM
         output -> scan -> restore PII (chunk-safe when streaming) -> caller
 
     Use as ``@protect`` or ``@protect(threshold=0.6, redact_mode="fake", ...)``.
+    All options are those of :class:`Shield`. For the official OpenAI and
+    Anthropic clients, ``wrap_openai`` / ``wrap_anthropic`` are even simpler.
 
-    Options:
-        redact_mode: "placeholder" (<EMAIL_1>) or "fake" (user1@example.com).
-        allow: values never to redact (e.g. your support email).
-        allowed_domains: flag links in the reply to any other domain.
-        block_unsafe_output: raise OutputBlocked on serious output findings.
-            For streams this is checked when the stream ends.
-        on_event: receives a dict for every step - use it for audit logs.
-
-    The last run's details are on ``wrapped.last_report`` and the
-    conversation's replacements on ``wrapped.vault``.
+    The last run's details are on ``wrapped.last_report``, the conversation's
+    replacements on ``wrapped.vault`` and the pipeline on ``wrapped.shield``.
     """
-    if redact_mode not in ("placeholder", "fake"):
-        raise ValueError("redact_mode must be 'placeholder' or 'fake' (they are reversible)")
+    sh = Shield(**options)  # validates options immediately
 
     def decorate(fn: Callable) -> Callable:
-        conversation_vault = vault if vault is not None else Vault()
-
-        def emit(event: str, **data) -> None:
-            if on_event:
-                on_event({"event": event, "time": time.time(), **data})
-
-        def finish(report: dict) -> None:
-            wrapped.last_report = report
-
-        # ---- input side -------------------------------------------------
-        def prepare(user_input):
-            report: dict = {"blocked": False}
-            is_chat = isinstance(user_input, (list, tuple))
-
-            if block_injection:
-                result = (detect_injection_conversation(user_input, threshold) if is_chat
-                          else detect_injection(user_input, threshold))  # original, tricks included
-                report["injection"] = result.to_dict()
-                if result.is_injection:
-                    report["blocked"] = True
-                    finish(report)
-                    emit("injection_blocked", score=result.score,
-                         rules=[f.rule for f in result.findings])
-                    raise InjectionBlocked(result)
-
-            data = user_input
-            if sanitize_input:
-                changes: List[str] = []
-
-                def clean(t: str) -> str:
-                    t2, ch = sanitize(t)
-                    changes.extend(ch)
-                    return t2
-
-                if is_chat:
-                    data = [({**m, "content": _map_content(m.get("content"), clean)}
-                             if m.get("role") in DEFAULT_ROLES else m) for m in data]
-                else:
-                    data = clean(data)
-                if changes:
-                    report["sanitized"] = sorted(set(changes))
-                    emit("sanitized", changes=report["sanitized"])
-
-            if redact_pii:
-                if is_chat:
-                    data, _ = redact_messages(data, vault=conversation_vault, mode=redact_mode,
-                                              allow=allow)
-                else:
-                    data, _ = redact(data, mode=redact_mode, vault=conversation_vault, allow=allow)
-                report["redacted"] = len(conversation_vault)
-                emit("redacted", replacements=len(conversation_vault))
-            return data, report
-
-        # ---- output side ------------------------------------------------
-        def check_output(text: str, report: dict) -> None:
-            if not scan_responses:
-                return
-            findings = scan_output(text, system_prompt=system_prompt, canary=canary,
-                                   allowed_domains=allowed_domains)
-            report["output_findings"] = [f.to_dict() for f in findings]
-            if findings:
-                emit("output_findings", rules=[f.rule for f in findings])
-            serious = [f for f in findings if f.weight >= 0.75]
-            if block_unsafe_output and serious:
-                report["blocked"] = True
-                finish(report)
-                raise OutputBlocked(serious)
-
-        def handle_text(reply: str, report: dict) -> str:
-            check_output(reply, report)
-            if redact_pii:
-                reply = restore(reply, conversation_vault)
-            finish(report)
-            return reply
-
-        def handle_stream(stream, report):
-            raw: List[str] = []
-
-            def tap(chunks):
-                for c in chunks:
-                    raw.append(c)
-                    yield c
-
-            source = tap(stream)
-            out = restore_stream(source, conversation_vault) if redact_pii else source
-            for piece in out:
-                yield piece
-            check_output("".join(raw), report)
-            finish(report)
-
-        async def handle_astream(stream, report):
-            raw: List[str] = []
-
-            async def tap(chunks):
-                async for c in chunks:
-                    raw.append(c)
-                    yield c
-
-            source = tap(stream)
-            out = arestore_stream(source, conversation_vault) if redact_pii else source
-            async for piece in out:
-                yield piece
-            check_output("".join(raw), report)
-            finish(report)
-
-        def handle_reply(reply, report):
-            if isinstance(reply, str):
-                return handle_text(reply, report)
-            if _is_async_stream(reply):
-                return handle_astream(reply, report)
-            if _is_sync_stream(reply):
-                return handle_stream(reply, report)
-            finish(report)
-            return reply  # dicts, response objects... returned untouched
-
-        # ---- wrappers ---------------------------------------------------
         if inspect.iscoroutinefunction(fn):
             @functools.wraps(fn)
             async def wrapped(user_input, *args, **kwargs):
-                data, report = prepare(user_input)
-                return handle_reply(await fn(data, *args, **kwargs), report)
+                data, report = sh.prepare(user_input)
+                return sh.handle(await fn(data, *args, **kwargs), report)
         else:
             @functools.wraps(fn)
             def wrapped(user_input, *args, **kwargs):
-                data, report = prepare(user_input)
-                return handle_reply(fn(data, *args, **kwargs), report)
+                data, report = sh.prepare(user_input)
+                result = fn(data, *args, **kwargs)
+                if inspect.isawaitable(result):  # decorated async function in disguise
+                    return _await_then(sh, result, report)
+                return sh.handle(result, report)
 
-        wrapped.vault = conversation_vault
+        wrapped.shield = sh
+        wrapped.vault = sh.vault
         wrapped.last_report = {}
+        sh._on_done = lambda report: setattr(wrapped, "last_report", report)
         return wrapped
 
     if llm_fn is not None and callable(llm_fn):
